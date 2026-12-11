@@ -1,0 +1,60 @@
+# Production: HTTPS via Caddy (automatic Let's Encrypt certificates), API, worker, daily backups.
+# The database is Supabase: DATABASE_URL and DIRECT_URL in .env.
+#   1. Point your domain's DNS A record at this server.
+#   2. Fill in .env (DOMAIN, PUBLIC_URL=https://DOMAIN, Supabase URLs, secrets, SHARED_LLM_*).
+#   3. docker compose -f docker-compose.prod.yml up -d --build
+# Only ports 80 and 443 are open to the internet; the API is internal.
+services:
+  server:
+    build: ./server
+    restart: always
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: "true"
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (Supabase transaction pooler) in .env}
+      DIRECT_URL: ${DIRECT_URL:?set DIRECT_URL (Supabase session pooler) in .env}
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    restart: always
+    env_file: .env
+    shm_size: "1gb"   # headless Chromium needs more than Docker's 64 MB default
+    depends_on:
+      server: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2
+    restart: always
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      server: { condition: service_healthy }
+
+  # Supabase's free plan has no backups, so dump the database nightly and keep 14.
+  # Copy ./backups off the server now and then.
+  backup:
+    image: postgres:17   # pg_dump must be at least the server's version (Supabase runs Postgres 17)
+    restart: always
+    environment:
+      DIRECT_URL: ${DIRECT_URL}
+    volumes: ["./backups:/backups"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          pg_dump -d "$$DIRECT_URL" -Fc --schema=public --no-owner > /backups/shadow-$$(date +%F).dump && echo "backup ok $$(date)"
+          ls -1t /backups/*.dump | tail -n +15 | xargs -r rm --
+          sleep 86400
+        done
+
+volumes:
+  caddy_data:
+  caddy_config:

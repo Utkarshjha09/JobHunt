@@ -1,0 +1,23 @@
+{
+  "cli": {
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": { "buildType": "apk" }
+    },
+    "preview": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" }
+    },
+    "preview-demo": {
+      "extends": "preview",
+      "env": { "EXPO_PUBLIC_GUEST_PREVIEW": "true" }
+    },
+    "production": {
+      "autoIncrement": true
+    }
+  }
+}
