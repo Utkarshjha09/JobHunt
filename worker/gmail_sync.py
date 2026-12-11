@@ -91,7 +91,8 @@ def sync_gmail(user: dict, llm, limit: int = 60) -> dict:
     creds = _creds(tokens)
     if creds.token != tokens.get("access_token"):
         tokens["access_token"] = creds.token
-        db.q("UPDATE connections SET token_enc=%s WHERE id=%s", encrypt(json.dumps(tokens)), conn["id"])
+        db.q("UPDATE connections SET token_enc=%s WHERE id=%s AND token_enc=%s",
+             encrypt(json.dumps(tokens)), conn["id"], conn["token_enc"])
     gmail = build("gmail", "v1", credentials=creds, cache_discovery=False)
     me = (conn["account"] or "").lower()
 

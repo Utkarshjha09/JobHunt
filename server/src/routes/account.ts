@@ -1,11 +1,12 @@
 import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireAuth, signToken } from "../auth.js";
+import { loginLimit, requireAuth, signToken } from "../auth.js";
 import { encrypt } from "../crypto.js";
 import { prisma } from "../db.js";
 import { IANAZone } from "luxon";
 import { env, signupAllowed } from "../env.js";
+import { withTaskBudget } from "../taskQueue.js";
 
 const DEFAULT_LETTER = `Dear {{hr_name}},
 
@@ -27,6 +28,7 @@ function publicUser(u: UserRow) {
 }
 
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);
+const newPassword = z.string().min(8).refine((value) => Buffer.byteLength(value, "utf8") <= 72, "Use at most 72 UTF-8 bytes.");
 
 /** What every new account starts with: candidate details and a default cover letter. */
 function newUserData(name: string, email: string, passwordHash: string) {
@@ -44,8 +46,8 @@ function allowedReturn(url: string): boolean {
   return url.startsWith(`${env.appScheme}://`) || (!env.isProd && url.startsWith("exp://"));
 }
 
-type SupabaseIdentity = { provider: string; identity_data?: { email?: string; email_verified?: boolean; full_name?: string; name?: string } };
-type SupabaseUser = { email?: string; identities?: SupabaseIdentity[]; user_metadata?: { full_name?: string; name?: string } };
+type SupabaseIdentity = { provider: string; identity_data?: { sub?: string; email?: string; email_verified?: boolean; full_name?: string; name?: string } };
+type SupabaseUser = { identities?: SupabaseIdentity[] };
 
 /**
  * Exchanges the one-time code Supabase gave the app (PKCE: only the app knows the verifier) and returns
@@ -62,20 +64,26 @@ async function googleIdentityFromSupabase(code: string, codeVerifier: string) {
   if (!res.ok) return null;
   const { user } = (await res.json()) as { user?: SupabaseUser };
   const google = user?.identities?.find((i) => i.provider === "google");
-  const email = google?.identity_data?.email?.toLowerCase();
-  if (!email || google?.identity_data?.email_verified === false) return null;
-  const name = google?.identity_data?.full_name ?? google?.identity_data?.name ?? user?.user_metadata?.full_name ?? email.split("@")[0];
-  return { email, name: name.slice(0, 100) };
+  const identity = google?.identity_data;
+  if (identity?.email_verified !== true || typeof identity.sub !== "string" || !identity.sub) return null;
+  const parsed = z.string().email().max(254).safeParse(identity.email);
+  if (!parsed.success) return null;
+  const email = parsed.data.toLowerCase();
+  const name = identity.full_name ?? identity.name ?? email.split("@")[0];
+  return { email, subject: identity.sub, name: name.slice(0, 100) };
 }
 
 export default async function accountRoutes(app: FastifyInstance) {
-  app.post("/auth/register", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/auth/register", { config: { rateLimit: loginLimit } }, async (req, reply) => {
     const body = z
-      .object({ email: z.string().trim().email().max(254), password: z.string().min(8).max(200), name: z.string().trim().min(1).max(100) })
+      .object({ email: z.string().trim().email().max(254), password: newPassword, name: z.string().trim().min(1).max(100) })
       .parse(req.body);
     const email = body.email.toLowerCase();
     if (!signupAllowed(email)) {
       return reply.code(403).send({ error: "Sign-up is invite-only on this server. Ask its owner to add your email." });
+    }
+    if (env.signupAllowlist.length) {
+      return reply.code(403).send({ error: "Use Continue with Google to verify your email for invite-only sign-up." });
     }
     if (await prisma.user.findUnique({ where: { email } })) {
       return reply.code(409).send({ error: "An account with this email already exists." });
@@ -130,7 +138,7 @@ export default async function accountRoutes(app: FastifyInstance) {
   );
 
   // Step 2: the app sends the code and its verifier; we check the Google identity and sign in or sign up.
-  app.post("/auth/supabase", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/auth/supabase", { config: { rateLimit: loginLimit } }, async (req, reply) => {
     const body = z.object({ code: z.string().min(10).max(500), codeVerifier: z.string().min(43).max(128) }).parse(req.body);
     if (!env.supabaseUrl || !env.supabaseKey) return reply.code(400).send({ error: "Google sign-in isn't set up on this server yet." });
     const g = await googleIdentityFromSupabase(body.code, body.codeVerifier).catch((e) => {
@@ -138,23 +146,34 @@ export default async function accountRoutes(app: FastifyInstance) {
       return null;
     });
     if (!g) return reply.code(401).send({ error: "Google sign-in didn't go through. Try again." });
-    let user = await prisma.user.findUnique({ where: { email: g.email } });
+    let user = await prisma.user.findUnique({ where: { googleSubject: g.subject } });
     if (!user) {
-      if (!signupAllowed(g.email)) {
+      const existing = await prisma.user.findUnique({ where: { email: g.email } });
+      if (existing) {
+        // Existing Google-only accounts have no other sign-in method. Bind the verified subject once.
+        const bound = await prisma.user.updateMany({
+          where: { id: existing.id, passwordHash: "", googleSubject: null },
+          data: { googleSubject: g.subject },
+        });
+        user = await prisma.user.findUnique({ where: { googleSubject: g.subject } });
+        if ((!bound.count && user?.id !== existing.id) || !user) {
+          return reply.code(409).send({ error: "This email is associated with a different sign-in method. Use your original sign-in method." });
+        }
+      } else if (!signupAllowed(g.email)) {
         return reply.code(403).send({ error: "Sign-up is invite-only on this server. Ask its owner to add your email." });
+      } else {
+        user = await prisma.user.create({ data: { ...newUserData(g.name, g.email, ""), googleSubject: g.subject } });
       }
-      // No password: this account signs in with Google only (an empty hash never matches in bcrypt).
-      user = await prisma.user.create({ data: newUserData(g.name, g.email, "") });
     }
     return { token: signToken(user.id, user.tokenVersion), user: publicUser(user) };
   });
 
-  app.post("/auth/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/auth/login", { config: { rateLimit: loginLimit } }, async (req, reply) => {
     const body = z.object({ email: z.string().trim().max(254), password: z.string().max(200) }).parse(req.body);
     const user = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } });
     // Compare against a dummy hash when the user doesn't exist, so response time doesn't reveal registered emails.
-    const ok = await bcrypt.compare(body.password, user?.passwordHash ?? DUMMY_HASH);
-    if (!user || !ok) {
+    const ok = await bcrypt.compare(body.password, user?.passwordHash || DUMMY_HASH);
+    if (!user?.passwordHash || !ok) {
       return reply.code(401).send({ error: "Wrong email or password." });
     }
     return { token: signToken(user.id, user.tokenVersion), user: publicUser(user) };
@@ -182,14 +201,14 @@ export default async function accountRoutes(app: FastifyInstance) {
     });
 
     r.put("/me/password", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (req, reply) => {
-      const body = z.object({ current: z.string().max(200), next: z.string().min(8).max(200) }).parse(req.body);
+      const body = z.object({ current: z.string().max(200), next: newPassword }).parse(req.body);
       const user = await prisma.user.findUniqueOrThrow({ where: { id: req.userId } });
       if (!user.passwordHash) return reply.code(400).send({ error: "This account signs in with Google, so it has no password." });
       if (!(await bcrypt.compare(body.current, user.passwordHash))) return reply.code(400).send({ error: "Your current password is wrong." });
       // Signs out every other device; this one gets a fresh token.
       const updated = await prisma.user.update({
-        where: { id: req.userId },
-        data: { passwordHash: await bcrypt.hash(body.next, 12), tokenVersion: { increment: 1 } },
+        where: { id: req.userId, tokenVersion: req.sessionVersion },
+        data: { passwordHash: await bcrypt.hash(body.next, 12), tokenVersion: { increment: 1 }, gmailConnectVerifier: null },
       });
       return { ok: true, token: signToken(updated.id, updated.tokenVersion) };
     });
@@ -223,10 +242,12 @@ export default async function accountRoutes(app: FastifyInstance) {
       if (!settings?.llmApiKeyEnc && !env.sharedAi) {
         return reply.code(400).send({ error: "Add your AI provider key first; it reads the resume." });
       }
-      const doc = await prisma.document.create({
-        data: { userId: req.userId, kind: "resume_source", filename: body.filename, content },
+      return withTaskBudget(req, async (tx) => {
+        const doc = await tx.document.create({
+          data: { userId: req.userId, kind: "resume_source", filename: body.filename, content },
+        });
+        return tx.task.create({ data: { userId: req.userId, type: "parse_resume", payload: { documentId: doc.id } } });
       });
-      return prisma.task.create({ data: { userId: req.userId, type: "parse_resume", payload: { documentId: doc.id } } });
     });
 
     r.put("/me/push-token", async (req) => {

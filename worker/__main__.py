@@ -85,11 +85,14 @@ def friendly(e: Exception) -> str:
         return "The AI provider doesn't know that model name. If you use your own key, check the model in Settings."
     if "429" in m or "rate limit" in m.lower():
         return "The AI is busy right now. Try again in a minute."
-    return m[:500]
+    return "The agent could not finish this task. Check the input and try again."
 
 
 def drain_tasks() -> None:
-    while not _stop and (task := claim_task()):
+    for _ in range(10):
+        if _stop or not (task := claim_task()):
+            break
+        HEARTBEAT.touch()
         print(f"[task] {task['type']} {task['id']}")
         try:
             result = handle(task)

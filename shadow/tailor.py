@@ -1,13 +1,12 @@
 """Tailor a LaTeX resume to one job description and compile it to PDF."""
 from __future__ import annotations
 
-import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 from .config import OUTPUT_DIR, resume_text
+from .document_service import process_document
 
 SYSTEM = """You tailor LaTeX resumes to a specific job description.
 Hard rules:
@@ -64,9 +63,7 @@ class UnsafeLatex(ValueError):
     """The .tex tries to read files, run code or hide commands, so it isn't compiled."""
 
 
-# LaTeX can read any file the worker can (e.g. /proc/1/environ, which holds the server's secrets) and print it
-# into the PDF. Resumes don't need any of this. The text can come from the user or from an AI that read a job
-# page someone else wrote, so it's checked right before every compile.
+# Reject unwanted TeX features before handing the source to the isolated compiler.
 _FORBIDDEN = re.compile(
     r"\\(?:openin|openout|read|readline|write|immediate|newread|newwrite|closein|closeout|catcode|csname|"
     r"scantokens|everyeof|directlua|latelua|luaexec|lua|ShellEscape|write18|primitive|pdfprimitive|"
@@ -95,22 +92,14 @@ def check_latex(tex: str) -> None:
                 raise UnsafeLatex(f"\\{cmd}{{{part}}} points outside the resume's folder, which isn't allowed.")
 
 
-def _compile_env() -> dict:
-    """The compiler gets no secrets: only what it needs to find itself and its package cache."""
-    keep = ("PATH", "HOME", "LANG", "LC_ALL", "XDG_CACHE_HOME", "TECTONIC_CACHE_DIR", "SYSTEMROOT", "TEMP", "TMP")
-    return {k: os.environ[k] for k in keep if k in os.environ}
-
-
 def compile_pdf(tex_path: Path) -> Path | None:
-    check_latex(tex_path.read_text(encoding="utf-8", errors="replace"))
-    for cmd in (["tectonic", tex_path.name], ["pdflatex", "-interaction=nonstopmode", tex_path.name]):
-        if shutil.which(cmd[0]):
-            for _ in range(1 if cmd[0] == "tectonic" else 2):
-                subprocess.run(cmd, cwd=tex_path.parent, capture_output=True, timeout=180, env=_compile_env())
-            pdf = tex_path.with_suffix(".pdf")
-            if pdf.exists():
-                return pdf
-            print(f"  ! {cmd[0]} failed; open {tex_path} to fix and compile manually (or paste into Overleaf).")
-            return None
-    print("  ! No LaTeX compiler found. Install MiKTeX (pdflatex) or tectonic, or paste the .tex into Overleaf.")
-    return None
+    source = tex_path.read_bytes()
+    check_latex(source.decode("utf-8"))
+    if len(source) > 1024 * 1024:
+        return None
+    content = process_document(b"T", source, 10 * 1024 * 1024)
+    if not content.startswith(b"%PDF-"):
+        return None
+    pdf = tex_path.with_suffix(".pdf")
+    pdf.write_bytes(content)
+    return pdf

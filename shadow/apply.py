@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from .browser_proxy import ATS_DOMAINS, ATS_HOSTS, browser_proxy
 
 FIELD_RULES = [  # (regex on label/name/placeholder/id, candidate key)
     (r"first.?name|given.?name|fname", "first_name"),
@@ -24,7 +27,7 @@ FIELD_RULES = [  # (regex on label/name/placeholder/id, candidate key)
     (r"years of experience|total experience", "years_experience"),
 ]
 
-SUBMIT_SOURCES = {"greenhouse", "lever", "ashby"}
+SUBMIT_SOURCES = frozenset(ATS_HOSTS)
 
 
 def _describe(el) -> str:
@@ -128,19 +131,34 @@ def apply_unattended(job: dict, candidate: dict, resume_pdf: Path | None, cover:
         return "needs_review", f"{job['source']} forms aren't submitted automatically. Open the link to apply."
     if not resume_pdf or not resume_pdf.exists():
         return "needs_review", "No compiled resume PDF; tailored .tex is ready."
-    with sync_playwright() as p:
-        from .netguard import guard_page, is_public_url
-
-        url = job.get("apply_url") or job["url"]
-        if not is_public_url(url):
-            return "needs_review", "The application link points to a non-public address, so the agent won't open it."
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        guard_page(page)  # the form page can't reach internal addresses either
+    url = job.get("apply_url") or job["url"]
+    hosts = ATS_HOSTS[job["source"]]
+    try:
+        target = urlsplit(url)
+        allowed = (target.scheme == "https" and target.hostname in hosts and target.port in (None, 443)
+                   and target.username is None and target.password is None)
+    except ValueError:
+        allowed = False
+    if not allowed:
+        return "needs_review", "Open the application link yourself to review its destination."
+    with browser_proxy(hosts, ATS_DOMAINS[job["source"]]) as proxy, sync_playwright() as p:
+        try:
+            # Chromium's own sandbox can't start inside Docker's default seccomp profile, so it stays off, as
+            # before. The isolation is the non-root container and the proxy, which only reaches the ATS's domains.
+            browser = p.chromium.launch(headless=True, chromium_sandbox=False, proxy={"server": proxy}, args=[
+                "--proxy-bypass-list=<-loopback>", "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ])
+        except Exception:
+            return "needs_review", "The isolated application browser could not start. Open the link yourself."
+        page = browser.new_page(service_workers="block", accept_downloads=False)
+        # Captcha scripts live on other domains, so the proxy blocks them and their iframe never appears.
+        # A blocked captcha request still means the form has one.
+        blocked_captcha = []
+        page.on("requestfailed", lambda r: "captcha" in (urlsplit(r.url).hostname or "") and blocked_captcha.append(r.url))
         try:
             _open_form(page, url)
             fill_form(page, candidate, resume_pdf, cover, llm, job)
-            if _has_captcha(page):
+            if blocked_captcha or _has_captcha(page):
                 return "needs_review", "Form is filled but has a captcha — finish it yourself."
             # Required fields still empty → a human has to answer them.
             empty_required = page.locator("input[required]:visible, textarea[required]:visible, select[required]:visible")

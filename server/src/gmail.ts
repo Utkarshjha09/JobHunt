@@ -23,9 +23,12 @@ export async function gmailFor(userId: string) {
   if (!conn?.tokenEnc) throw new Error("Connect Gmail first (Connections tab).");
   const client = oauthClient();
   client.setCredentials(JSON.parse(decrypt(conn.tokenEnc)));
-  client.on("tokens", async (t) => {
+  client.on("tokens", (t) => {
     const merged = { ...JSON.parse(decrypt(conn.tokenEnc!)), ...t };
-    await prisma.connection.update({ where: { id: conn.id }, data: { tokenEnc: encrypt(JSON.stringify(merged)) } });
+    void prisma.connection.updateMany({
+      where: { id: conn.id, tokenEnc: conn.tokenEnc },
+      data: { tokenEnc: encrypt(JSON.stringify(merged)) },
+    }).catch(() => console.warn("Gmail token refresh could not be saved"));
   });
   return { gmail: google.gmail({ version: "v1", auth: client }), account: conn.account ?? "" };
 }
@@ -58,10 +61,11 @@ export async function sendMail(
     Buffer.from(opts.body).toString("base64"),
   ];
   if (opts.attachment) {
+    const filename = opts.attachment.filename.replace(/[^\w. -]+/g, "_").slice(0, 120) || "resume.pdf";
     lines.push(
       `--${boundary}`,
-      `Content-Type: application/pdf; name="${opts.attachment.filename}"`,
-      `Content-Disposition: attachment; filename="${opts.attachment.filename}"`,
+      `Content-Type: application/pdf; name="${filename}"`,
+      `Content-Disposition: attachment; filename="${filename}"`,
       "Content-Transfer-Encoding: base64",
       "",
       opts.attachment.content.toString("base64"),

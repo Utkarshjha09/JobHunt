@@ -1,9 +1,8 @@
-# Python worker: Playwright (headless Chromium) for application forms + tectonic for LaTeX → PDF.
+# Python worker: Playwright (headless Chromium) for application forms.
 FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates fontconfig tini \
-    && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL https://drop-sh.fullyjustified.net | sh && mv tectonic /usr/local/bin/
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fontconfig tini \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt ./requirements.txt
 COPY worker/requirements.txt ./worker/requirements.txt
 RUN pip install --no-cache-dir -r worker/requirements.txt && python -m playwright install --with-deps chromium

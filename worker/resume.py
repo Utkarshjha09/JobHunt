@@ -3,10 +3,10 @@
 Nothing is saved here; the app shows the result for the person to check and edit first."""
 from __future__ import annotations
 
-import io
 import re
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
+
+from shadow.document_service import process_document
 
 SCREENING_QUESTIONS = [
     "Total years of experience",
@@ -43,22 +43,9 @@ LATEX_TEMPLATE = r"""\documentclass[10pt]{article}
 def extract_text(filename: str, data: bytes) -> str:
     name = filename.lower()
     if name.endswith(".pdf"):
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        text = "\n".join((p.extract_text() or "") for p in reader.pages)
-        links = []
-        for p in reader.pages:  # LinkedIn/GitHub are often only in link annotations
-            for a in p.get("/Annots") or []:
-                uri = (a.get_object().get("/A") or {}).get("/URI")
-                if uri:
-                    links.append(str(uri))
-        return text + ("\n\nLinks in the PDF:\n" + "\n".join(dict.fromkeys(links)) if links else "")
+        return process_document(b"P", data, 128 * 1024).decode("utf-8", "replace")
     if name.endswith(".docx"):
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
-        xml = re.sub(r"</w:p>", "\n", xml)
-        return re.sub(r"<[^>]+>", "", xml)
+        return process_document(b"W", data, 128 * 1024).decode("utf-8", "replace")
     return data.decode("utf-8", "replace")
 
 

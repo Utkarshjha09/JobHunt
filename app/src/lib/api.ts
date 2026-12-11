@@ -1,37 +1,71 @@
 import Constants from "expo-constants";
+import { fetch } from "expo/fetch";
 import * as SecureStore from "expo-secure-store";
 import { GUEST_PREVIEW_ENABLED, guestPreviewData } from "./guestPreview";
 
 const DEFAULT_URL: string = (Constants.expoConfig?.extra as { apiUrl?: string } | undefined)?.apiUrl ?? "http://localhost:4000";
+const SESSION_KEY = "server_session";
 
 let baseUrl = DEFAULT_URL;
 let token: string | null = null;
 let guestPreview = false;
 let onUnauthorized: (() => void) | null = null;
 
+function serverUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new ApiError("Enter a valid server address, including https://.");
+  }
+  const allowHttp = __DEV__ || DEFAULT_URL.startsWith("http://");
+  if ((url.protocol !== "https:" && !(allowHttp && url.protocol === "http:")) ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new ApiError("Enter an HTTPS server address without a path, query, or credentials.");
+  }
+  return url.origin;
+}
+
 export async function loadSession() {
   const saved = await SecureStore.getItemAsync("server_url");
-  // A plain-http address saved while testing on a PC can't work in a build that blocks http,
-  // so fall back to the built-in https server (and forget its session, which belonged to that test server).
-  const stale = !!saved && saved.startsWith("http://") && DEFAULT_URL.startsWith("https://");
-  if (stale) {
-    await SecureStore.deleteItemAsync("server_url");
+  baseUrl = serverUrl(DEFAULT_URL);
+  if (saved) {
+    try {
+      baseUrl = serverUrl(saved);
+    } catch {
+      await SecureStore.deleteItemAsync("server_url");
+    }
+  }
+  const stored = await SecureStore.getItemAsync(SESSION_KEY);
+  token = null;
+  if (stored) {
+    try {
+      const session = JSON.parse(stored);
+      if (session?.origin === baseUrl && typeof session.token === "string") token = session.token;
+    } catch {
+      // Malformed or obsolete session entries require sign-in.
+    }
+    if (!token) await SecureStore.deleteItemAsync(SESSION_KEY);
+  }
+  // Old bearer tokens have no recorded origin.
+  if (await SecureStore.getItemAsync("token")) {
     await SecureStore.deleteItemAsync("token");
   }
-  baseUrl = (!stale && saved) || DEFAULT_URL;
-  token = await SecureStore.getItemAsync("token");
   return { baseUrl, token };
 }
 
 export async function setServerUrl(url: string) {
-  baseUrl = url.trim().replace(/\/+$/, "");
-  await SecureStore.setItemAsync("server_url", baseUrl);
+  const next = serverUrl(url);
+  if (next === baseUrl) return;
+  await setToken(null);
+  await SecureStore.setItemAsync("server_url", next);
+  baseUrl = next;
 }
 
 export async function setToken(t: string | null) {
   token = t;
-  if (t) await SecureStore.setItemAsync("token", t);
-  else await SecureStore.deleteItemAsync("token");
+  if (t) await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ origin: baseUrl, token: t }));
+  else await SecureStore.deleteItemAsync(SESSION_KEY);
 }
 
 export const getServerUrl = () => baseUrl;
@@ -52,10 +86,11 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     throw new ApiError("This action requires signing in. Guest preview is read-only.");
   }
 
-  let res: Response;
+  let res: Awaited<ReturnType<typeof fetch>>;
   try {
     res = await fetch(baseUrl + path, {
       method,
+      redirect: "error",
       headers: {
         ...(opts.body ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

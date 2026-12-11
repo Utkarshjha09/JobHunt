@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { requireAuth } from "../auth.js";
+import { withTaskBudget } from "../taskQueue.js";
 import { prisma } from "../db.js";
 
 const jobSelect = {
@@ -102,13 +103,15 @@ export default async function dataRoutes(app: FastifyInstance) {
 
   app.post("/companies", async (req, reply) => {
     const body = z.object({ name: z.string().trim().min(1).max(120), careersUrl: z.literal("").or(careersUrl).optional() }).parse(req.body);
-    const company = await prisma.company.upsert({
-      where: { userId_name: { userId: req.userId, name: body.name.trim() } },
-      create: { userId: req.userId, name: body.name.trim(), careersUrl: body.careersUrl || null },
-      update: { watching: true, careersUrl: body.careersUrl || undefined },
+    const company = await withTaskBudget(req, async (tx) => {
+      const saved = await tx.company.upsert({
+        where: { userId_name: { userId: req.userId, name: body.name } },
+        create: { userId: req.userId, name: body.name, careersUrl: body.careersUrl || null },
+        update: { watching: true, careersUrl: body.careersUrl || undefined },
+      });
+      await tx.task.create({ data: { userId: req.userId, type: "search_company", payload: { companyId: saved.id } } });
+      return saved;
     });
-    // Search it right away instead of waiting for the hourly run.
-    await prisma.task.create({ data: { userId: req.userId, type: "search_company", payload: { companyId: company.id } } });
     return reply.code(201).send(company);
   });
 
@@ -116,7 +119,10 @@ export default async function dataRoutes(app: FastifyInstance) {
     const body = z
       .object({ watching: z.boolean().optional(), careersUrl: z.literal("").transform(() => null).or(careersUrl).nullable().optional(), hrEmail: z.string().email().nullable().optional() })
       .parse(req.body);
-    await prisma.company.updateMany({ where: { id: req.params.id, userId: req.userId }, data: body });
+    await prisma.company.updateMany({
+      where: { id: req.params.id, userId: req.userId },
+      data: { ...body, ...(body.hrEmail !== undefined && { hrEmailApproved: body.hrEmail !== null }) },
+    });
     return { ok: true };
   });
 

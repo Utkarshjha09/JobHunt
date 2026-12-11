@@ -12,7 +12,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import {
-  ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions,
+  ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions,
   type LayoutRectangle, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle,
 } from "react-native";
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from "react-native-gesture-handler";
@@ -21,7 +21,6 @@ import Animated, {
   useSharedValue, withSpring, withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
-import Svg, { Polygon } from "react-native-svg";
 import { scheduleOnRN } from "react-native-worklets";
 import { useAuth } from "../lib/auth";
 import brand from "./brand.json";
@@ -146,14 +145,8 @@ const pretty = (label: string) => {
 export function Logo({ size = 26, wordmark }: { size?: number; wordmark?: boolean }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }} accessible accessibilityLabel="Shadow Agent">
-      <View style={{ backgroundColor: brand.background, borderRadius: size * 0.22 }}>
-        <Svg width={size} height={size} viewBox="0 0 100 100">
-          {brand.polygons.map((polygon, i) => (
-            <Polygon key={i} points={polygon.map(([x, y]) => x + "," + y).join(" ")}
-              fill={i === 0 ? brand.paper : brand.shadow} />
-          ))}
-        </Svg>
-      </View>
+      <Image source={require("../../assets/brand-mark.png")} accessible={false}
+        style={{ width: size, height: size, backgroundColor: brand.background, borderRadius: size * 0.22 }} />
       {wordmark ? (
         <Text style={{ fontFamily: F.display, fontSize: 17.5, letterSpacing: -0.4, color: T.ink }}>Shadow Agent</Text>
       ) : null}

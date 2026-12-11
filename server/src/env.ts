@@ -36,7 +36,7 @@ export const env = {
   allowSignups: (process.env.ALLOW_SIGNUPS ?? "true").toLowerCase() !== "false",
   signupAllowlist: list(process.env.SIGNUP_ALLOWLIST),
   // Behind a reverse proxy (Caddy, Render, Railway…) so rate limits see the real client IP.
-  trustProxy: (process.env.TRUST_PROXY ?? (isProd ? "true" : "false")).toLowerCase() === "true",
+  trustProxy: (process.env.TRUST_PROXY ?? "false").toLowerCase() === "true",
   // The mobile app doesn't need CORS. Only list web origins here if you add a web client.
   corsOrigins: list(process.env.CORS_ORIGINS),
 };

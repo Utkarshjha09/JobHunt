@@ -15,7 +15,7 @@ import notificationRoutes from "./routes/notifications.js";
 
 export async function buildApp() {
   const app = Fastify({
-    trustProxy: env.trustProxy,
+    trustProxy: env.trustProxy ? (_address, hop) => hop === 0 : false,
     bodyLimit: 1024 * 1024, // 1 MB; the resume upload route raises its own limit
     requestTimeout: 60_000,
     logger: {
@@ -25,7 +25,7 @@ export async function buildApp() {
       serializers: {
         // Sign-in callbacks and file links carry one-time codes and signatures in the address: log only the path.
         req: (req) => {
-          const url = /^\/(auth|oauth|files)\//.test(req.url) ? req.url.split("?")[0] : req.url;
+          const url = req.url.split("?")[0];
           return { method: req.method, url, host: req.host, remoteAddress: req.ip };
         },
       },

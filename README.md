@@ -111,7 +111,7 @@ cd app && npm install && cd ..
 | `SHARED_GEMINI_API_KEY`, `SHARED_GEMINI_MODEL` | The same Gemini key and model (or leave the key blank) |
 | `SHARED_OPENROUTER_API_KEY`, `SHARED_OPENAI_API_KEY` | Optional backups: openrouter.ai/keys, platform.openai.com/api-keys (OpenAI needs credits) |
 | `SHARED_SERPAPI_KEY` | serpapi.com → sign in → **Dashboard** → Your Private API Key |
-| `ALLOW_SIGNUPS`, `SIGNUP_ALLOWLIST` | Who may create accounts. With a shared AI key you pay for everyone, so list trusted emails: `SIGNUP_ALLOWLIST=a@gmail.com,b@gmail.com` |
+| `ALLOW_SIGNUPS`, `SIGNUP_ALLOWLIST` | Who may create accounts. A nonempty allowlist requires verified Google sign-in for new accounts. Existing password users can still sign in with their password. |
 
 Every key in `.env` is private. Never paste them into chat, Git or screenshots.
 
@@ -183,7 +183,7 @@ docker compose up -d --build
 The server creates the tables in Supabase on first start.
 
 The API is then on port 4000 (`/health` returns `{"ok":true}`). The worker container includes headless Chromium
-for forms and tectonic for LaTeX → PDF, so nothing else needs installing.
+for forms. Compose also starts a network-isolated document processor for PDF and DOCX uploads and LaTeX compilation.
 
 **The server must stay on for the hourly runs.** If it runs on your laptop, nothing happens while the laptop sleeps.
 
@@ -201,7 +201,7 @@ After changing code, rebuild: `docker compose up -d --build` (a plain start reus
 
 ## 1b. Deploy to AWS Lightsail (runs all day, with HTTPS)
 
-What runs on the server: `server` (API), `worker` (agent + headless Chrome + LaTeX), `caddy` (HTTPS certificate,
+What runs on the server: `server` (API), `worker` (agent + headless Chrome), `compiler` (isolated document processing), `caddy` (HTTPS certificate,
 the only thing open to the internet) and `backup` (nightly database dump). The database stays on Supabase.
 Measured need: ~0.6 GB RAM idle, ~1.5 GB peak, ~10 GB disk.
 

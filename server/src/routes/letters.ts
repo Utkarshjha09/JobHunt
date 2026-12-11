@@ -2,7 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAuth } from "../auth.js";
 import { prisma } from "../db.js";
+import { env } from "../env.js";
 import { fillTemplate, sendMail } from "../gmail.js";
+import { withTaskBudget } from "../taskQueue.js";
 
 const letterBody = z.object({
   name: z.string().min(1),
@@ -46,7 +48,7 @@ export default async function letterRoutes(app: FastifyInstance) {
     const body = z
       .object({ jobId: z.string().optional(), audience: z.enum(["hr", "company"]).default("hr"), instructions: z.string().optional() })
       .parse(req.body);
-    return prisma.task.create({ data: { userId: req.userId, type: "cover_letter", payload: body } });
+    return withTaskBudget(req, (tx) => tx.task.create({ data: { userId: req.userId, type: "cover_letter", payload: body } }));
   });
 
   // Preview the default (or chosen) letter filled in for a job, ready to edit and send.
@@ -75,7 +77,7 @@ export default async function letterRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post("/emails/send", async (req, reply) => {
+  app.post("/emails/send", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const body = z
       .object({
         to: z.string().email(),
@@ -96,6 +98,12 @@ export default async function letterRoutes(app: FastifyInstance) {
       body.attachResume && body.jobId
         ? await prisma.document.findFirst({ where: { jobId: body.jobId, userId: req.userId, kind: "resume_pdf" } })
         : null;
+    // Nothing has been sent yet if Gmail isn't connected or set up: say so plainly instead of "check Gmail Sent".
+    const gmail = await prisma.connection.findFirst({ where: { userId: req.userId, provider: "gmail", status: "connected" }, select: { tokenEnc: true } });
+    if (!gmail?.tokenEnc) return reply.code(400).send({ error: "Connect Gmail first (Profile → Connections)." });
+    if (!env.googleClientId || !env.googleClientSecret) {
+      return reply.code(400).send({ error: "Gmail isn't set up on this server yet." });
+    }
     try {
       const sent = await sendMail(req.userId, {
         to: body.to,
@@ -117,14 +125,15 @@ export default async function letterRoutes(app: FastifyInstance) {
         });
       }
       if (companyId) {
-        await prisma.company.update({ where: { id: companyId }, data: { hrEmail: body.to, stage: "applied" } });
+        await prisma.company.update({ where: { id: companyId }, data: { hrEmail: body.to, hrEmailApproved: true, stage: "applied" } });
         await prisma.activity.create({
           data: { userId: req.userId, companyId, jobId: job?.id, type: "email_out", platform: "Email to HR", message: `Emailed ${body.to}: ${body.subject}` },
         });
       }
       return { ok: true, id: sent.id };
-    } catch (e) {
-      return reply.code(400).send({ error: (e as Error).message });
+    } catch {
+      req.log.warn("Gmail send or local delivery recording failed");
+      return reply.code(502).send({ error: "Could not confirm the message. Check Gmail Sent before retrying." });
     }
   });
 }

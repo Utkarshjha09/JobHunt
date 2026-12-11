@@ -18,6 +18,8 @@ model User {
   email        String   @unique
   name         String
   passwordHash String   @map("password_hash") // "" = signs in with Google only (bcrypt never matches it)
+  googleSubject String? @unique @map("google_subject")
+  gmailConnectVerifier String? @map("gmail_connect_verifier")
   tokenVersion Int      @default(0) @map("token_version") // raise to sign out every device
   pushToken    String?  @map("push_token")
   timezone     String   @default("Asia/Kolkata")
@@ -97,6 +99,7 @@ model Company {
   watching   Boolean  @default(true) // searched every hour
   boardFound String?  @map("board_found") // e.g. "greenhouse (razorpay)"
   hrEmail    String?  @map("hr_email")
+  hrEmailApproved Boolean @default(false) @map("hr_email_approved")
   stage      String   @default("watching") // watching | applied | assessment | interview | offer | rejected
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
@@ -254,6 +257,7 @@ model Task {
   finishedAt DateTime? @map("finished_at")
 
   @@index([status, createdAt])
+  @@index([userId, createdAt])
   @@map("tasks")
 }
 

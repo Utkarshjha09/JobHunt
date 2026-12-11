@@ -21,9 +21,32 @@ services:
       dockerfile: worker/Dockerfile
     restart: always
     env_file: .env
+    environment:
+      DOCUMENT_PROCESSOR_SOCKET: /compiler/compiler.sock
+    volumes:
+      - compiler_socket:/compiler:ro
     shm_size: "1gb"   # headless Chromium needs more than Docker's 64 MB default
     depends_on:
       server: { condition: service_healthy }
+      compiler: { condition: service_healthy }
+
+  compiler:
+    build:
+      context: .
+      dockerfile: worker/Compiler.Dockerfile
+    restart: always
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 32
+    cpus: 1.0
+    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    volumes:
+      - compiler_socket:/compiler
+    healthcheck:
+      test: ["CMD", "test", "-S", "/compiler/compiler.sock"]
 
   caddy:
     image: caddy:2
@@ -50,11 +73,18 @@ services:
     command:
       - |
         while true; do
-          pg_dump -d "$$DIRECT_URL" -Fc --schema=public --no-owner > /backups/shadow-$$(date +%F).dump && echo "backup ok $$(date)"
+          umask 077
+          output=/backups/shadow-$$(date +%F).dump
+          if pg_dump -d "$$DIRECT_URL" -Fc --schema=public --no-owner > "$$output.tmp"; then
+            mv -f "$$output.tmp" "$$output" && echo "backup ok $$(date)"
+          else
+            rm -f "$$output.tmp"
+          fi
           ls -1t /backups/*.dump | tail -n +15 | xargs -r rm --
           sleep 86400
         done
 
 volumes:
+  compiler_socket:
   caddy_data:
   caddy_config:

@@ -22,7 +22,6 @@ from .notify import notify
 SOURCE_NAMES = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday",
                 "smartrecruiters": "SmartRecruiters", "workable": "Workable", "careers-page": "Company website",
                 "google-jobs": "Google Jobs", "email": "Email"}
-EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
 
 SHARED_SERPAPI_KEY = os.environ.get("SHARED_SERPAPI_KEY", "").strip()
@@ -190,8 +189,8 @@ def apply_job(ctx, job_row: dict, allow_submit: bool) -> str:
         note = f"Open the {via} link and apply." if job_row["source"] not in SUBMIT_SOURCES else \
             "Auto-submit is off in Settings. Review and apply."
 
-    # Postings that say "send your resume to hr@…": email them with your default cover letter.
-    hr = company["hr_email"] or next(iter(EMAIL_RE.findall(job_row["description"] or "")), None)
+    # Only a recipient the account owner has supplied or used in a manual send can receive unattended mail.
+    hr = company["hr_email"] if company["hr_email_approved"] else None
     if s.get("auto_email_hr") and hr and pdf:
         letter = _default_letter(ctx)
         vars = {"company": company["name"], "role": job_row["title"], "hr_name": "Hiring Team",

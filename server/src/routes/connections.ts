@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { google } from "googleapis";
 import { z } from "zod";
@@ -6,6 +7,8 @@ import { encrypt } from "../crypto.js";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { GMAIL_SCOPES, oauthClient } from "../gmail.js";
+
+const gmailChallenge = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
 /**
  * How each platform is connected.
@@ -32,21 +35,38 @@ export default async function connectionRoutes(app: FastifyInstance) {
   // Google redirects the browser here — no Bearer header, so the user is carried in `state`.
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/oauth/google/callback", async (req, reply) => {
     const back = (status: string) => reply.redirect(`${env.appScheme}://connections?gmail=${status}`);
+    reply.header("Cache-Control", "no-store");
     if (req.query.error || !req.query.code || !req.query.state) return back("cancelled");
     const state = readScoped(req.query.state, "gmail_connect");
-    if (typeof state?.sub !== "string") return back("expired");
+    if (typeof state?.sub !== "string" || typeof state.challenge !== "string") return back("expired");
     const userId = state.sub;
-    if (!(await prisma.user.findUnique({ where: { id: userId }, select: { id: true } }))) return back("expired");
-    const client = oauthClient();
-    const { tokens } = await client.getToken(req.query.code);
-    client.setCredentials(tokens);
-    const profile = await google.gmail({ version: "v1", auth: client }).users.getProfile({ userId: "me" });
-    await prisma.connection.upsert({
-      where: { userId_provider: { userId, provider: "gmail" } },
-      create: { userId, provider: "gmail", account: profile.data.emailAddress, tokenEnc: encrypt(JSON.stringify(tokens)) },
-      update: { status: "connected", account: profile.data.emailAddress, tokenEnc: encrypt(JSON.stringify(tokens)) },
-    });
-    return back("connected");
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { gmailConnectVerifier: true } });
+    const verifier = user?.gmailConnectVerifier;
+    if (!verifier || gmailChallenge(verifier) !== state.challenge) return back("expired");
+    try {
+      const client = oauthClient();
+      const { tokens } = await client.getToken({ code: req.query.code, codeVerifier: verifier });
+      client.setCredentials(tokens);
+      const profile = await google.gmail({ version: "v1", auth: client }).users.getProfile({ userId: "me" });
+      const data = { account: profile.data.emailAddress, tokenEnc: encrypt(JSON.stringify(tokens)) };
+      const linked = await prisma.$transaction(async (tx) => {
+        const consumed = await tx.user.updateMany({
+          where: { id: userId, gmailConnectVerifier: verifier },
+          data: { gmailConnectVerifier: null },
+        });
+        if (!consumed.count) return false;
+        await tx.connection.upsert({
+          where: { userId_provider: { userId, provider: "gmail" } },
+          create: { userId, provider: "gmail", ...data },
+          update: { status: "connected", ...data },
+        });
+        return true;
+      });
+      return back(linked ? "connected" : "expired");
+    } catch {
+      req.log.warn("Gmail connection could not be completed");
+      return back("cancelled");
+    }
   });
 
   app.register(async (r) => {
@@ -61,14 +81,20 @@ export default async function connectionRoutes(app: FastifyInstance) {
     });
 
     // Returns the Google consent URL; the app opens it in a browser.
-    r.get("/oauth/google/start", async (req) => {
-      const url = oauthClient().generateAuthUrl({
+    r.get("/oauth/google/start", async (req, reply) => {
+      const verifier = randomBytes(32).toString("base64url");
+      const challenge = gmailChallenge(verifier);
+      const url = new URL(oauthClient().generateAuthUrl({
         access_type: "offline",
         prompt: "consent",
         scope: GMAIL_SCOPES,
-        state: signScoped("gmail_connect", { sub: req.userId }, "10m"), // not a session token: useless if it leaks
-      });
-      return { url };
+        state: signScoped("gmail_connect", { sub: req.userId, challenge }, "10m"),
+      }));
+      url.searchParams.set("code_challenge", challenge);
+      url.searchParams.set("code_challenge_method", "S256");
+      await prisma.user.update({ where: { id: req.userId, tokenVersion: req.sessionVersion }, data: { gmailConnectVerifier: verifier } });
+      reply.header("Cache-Control", "no-store");
+      return { url: url.toString() };
     });
 
     // Turn on tracking for an email-tracked or search platform (optionally with your profile URL).
@@ -85,7 +111,12 @@ export default async function connectionRoutes(app: FastifyInstance) {
     });
 
     r.delete<{ Params: { provider: string } }>("/connections/:provider", async (req) => {
-      await prisma.connection.deleteMany({ where: { userId: req.userId, provider: req.params.provider } });
+      await prisma.$transaction(async (tx) => {
+        if (req.params.provider === "gmail") {
+          await tx.user.update({ where: { id: req.userId, tokenVersion: req.sessionVersion }, data: { gmailConnectVerifier: null } });
+        }
+        await tx.connection.deleteMany({ where: { userId: req.userId, provider: req.params.provider } });
+      });
       return { ok: true };
     });
   });

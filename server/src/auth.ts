@@ -6,10 +6,12 @@ import { env } from "./env.js";
 declare module "fastify" {
   interface FastifyRequest {
     userId: string;
+    sessionVersion: number;
   }
 }
 
 const ALG: jwt.Algorithm = "HS256";
+export const loginLimit = { max: 10, timeWindow: "1 minute", keyGenerator: (req: FastifyRequest) => `ip:${req.ip}` };
 
 /**
  * A session token. `v` is the user's token version: raising it (password change) signs out every device.
@@ -55,6 +57,7 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply) {
     const user = await prisma.user.findUnique({ where: { id: sub }, select: { tokenVersion: true } });
     if (!user || user.tokenVersion !== v) throw new Error("revoked");
     req.userId = sub;
+    req.sessionVersion = v;
   } catch {
     return reply.code(401).send({ error: "Please sign in again." });
   }

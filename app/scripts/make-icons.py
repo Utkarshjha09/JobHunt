@@ -37,6 +37,7 @@ def icon(size):
 
 if __name__ == "__main__":
     assets = {
+        "brand-mark.png": mark(256, 0.66),
         "icon.png": icon(1024),
         "android-icon-background.png": background(1024),
         "android-icon-foreground.png": mark(1024, 0.42),

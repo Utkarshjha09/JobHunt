@@ -15,7 +15,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from .netguard import httpx_hook
+from .netguard import PublicTransport
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ShadowJobAgent/1.0"}
 TIMEOUT = 20
@@ -24,7 +24,7 @@ TIMEOUT = 20
 def _client() -> httpx.Client:
     # Every request and redirect hop must go to a public address (see netguard).
     return httpx.Client(headers=UA, timeout=TIMEOUT, follow_redirects=True, max_redirects=5,
-                        event_hooks={"request": [httpx_hook]})
+                        transport=PublicTransport(), trust_env=False)
 
 
 def html_to_text(s: str) -> str:
