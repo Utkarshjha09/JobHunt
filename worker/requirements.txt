@@ -1,0 +1,7 @@
+-r ../requirements.txt
+psycopg[binary]>=3.2
+cryptography>=43
+google-api-python-client>=2.150
+google-auth>=2.35
+tzdata>=2024.2
+pypdf>=5.0

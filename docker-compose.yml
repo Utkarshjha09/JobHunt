@@ -1,0 +1,23 @@
+# Local / home-network setup: Node API + Python worker. The database is Supabase (DATABASE_URL and DIRECT_URL in .env).
+# For a public server use docker-compose.prod.yml.
+#   copy .env.example .env   (fill it in)
+#   docker compose up -d --build
+services:
+  server:
+    build: ./server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (Supabase transaction pooler) in .env}
+      DIRECT_URL: ${DIRECT_URL:?set DIRECT_URL (Supabase session pooler) in .env}
+    ports: ["4000:4000"]
+    # Healthy (see the image's HEALTHCHECK) only after migrations ran and it serves, so the worker starts after that.
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      server: { condition: service_healthy }

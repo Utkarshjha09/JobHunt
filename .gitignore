@@ -1,0 +1,50 @@
+# ===== Secrets: never commit =====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+*.p8
+*.p12
+google-services.json
+GoogleService-Info.plist
+credentials.json
+*service-account*.json
+
+# ===== Dependencies and build output =====
+node_modules/
+server/dist/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ===== Data and generated files =====
+backups/
+output/
+data/
+local-data.sql
+*.log
+*.apk
+*.aab
+
+# ===== Expo app =====
+app/.expo/
+app/dist/
+app/web-build/
+app/android/
+app/ios/
+
+# ===== Editor, OS and tool folders (personal, recreated by extensions) =====
+.claude/
+app/.claude/
+.vscode/
+.idea/
+.github/modernize/
+.sf/
+.sfdx/
+.DS_Store
+Thumbs.db
+desktop.ini

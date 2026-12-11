@@ -1,0 +1,272 @@
+// Single source of truth for the database. The Python worker reads and writes the same
+// tables with plain SQL, so every table and column is mapped to snake_case.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Supabase: DATABASE_URL = the pooled connection (port 6543, ?pgbouncer=true) the app uses;
+// DIRECT_URL = the session/direct connection (port 5432) that migrations need.
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash") // "" = signs in with Google only (bcrypt never matches it)
+  tokenVersion Int      @default(0) @map("token_version") // raise to sign out every device
+  pushToken    String?  @map("push_token")
+  timezone     String   @default("Asia/Kolkata")
+  digestHour   Int      @default(8) @map("digest_hour")
+  onboardedAt  DateTime? @map("onboarded_at") // set when sign-up setup (AI key, resume, review) is finished
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  settings     Settings?
+  profiles     Profile[]
+  companies    Company[]
+  jobs         Job[]
+  emails       EmailMessage[]
+  events       Event[]
+  coverLetters CoverLetter[]
+  connections  Connection[]
+  activities   Activity[]
+  tasks        Task[]
+  documents    Document[]
+  notifications Notification[]
+
+  @@map("users")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  source    String
+  target    Json
+  dedupeKey String?  @map("dedupe_key")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, createdAt, id])
+  @@map("notifications")
+}
+
+model Settings {
+  userId          String  @id @map("user_id")
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  llmProvider     String  @default("openrouter") @map("llm_provider") // openrouter | openai | gemini | anthropic
+  llmModel        String  @default("anthropic/claude-sonnet-5.5") @map("llm_model")
+  llmApiKeyEnc    String? @map("llm_api_key_enc")
+  serpApiKeyEnc   String? @map("serpapi_key_enc") // optional, for Google Jobs search
+  candidate       Json    @default("{}") // name, phone, linkedin, notice period... used to fill forms
+  preferences     Json    @default("{}") // locations, maxYearsRequired, minMatchScore
+  autoSubmit      Boolean @default(false) @map("auto_submit")
+  autoEmailHr     Boolean @default(false) @map("auto_email_hr")
+  dailyApplyLimit Int     @default(15) @map("daily_apply_limit")
+  agentEnabled    Boolean @default(true) @map("agent_enabled")
+
+  @@map("settings")
+}
+
+model Profile {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  titleKeywords String[] @map("title_keywords")
+  latex         String
+  createdAt     DateTime @default(now()) @map("created_at")
+  jobs          Job[]
+
+  @@map("profiles")
+}
+
+model Company {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  careersUrl String?  @map("careers_url")
+  watching   Boolean  @default(true) // searched every hour
+  boardFound String?  @map("board_found") // e.g. "greenhouse (razorpay)"
+  hrEmail    String?  @map("hr_email")
+  stage      String   @default("watching") // watching | applied | assessment | interview | offer | rejected
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  jobs       Job[]
+  emails     EmailMessage[]
+  events     Event[]
+  activities Activity[]
+
+  @@unique([userId, name])
+  @@map("companies")
+}
+
+model Job {
+  id          String    @id @default(uuid())
+  userId      String    @map("user_id")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId   String    @map("company_id")
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  externalId  String    @map("external_id") // e.g. greenhouse:12345 or email:<msgid>
+  source      String // where it was found: greenhouse | lever | ... | google-jobs | email
+  title       String
+  location    String    @default("")
+  url         String    @default("")
+  applyUrl    String    @default("") @map("apply_url")
+  description String    @default("")
+  profileId   String?   @map("profile_id")
+  profile     Profile?  @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  score       Int?
+  reasons     Json      @default("[]")
+  missing     Json      @default("[]")
+  // found | matched | other | needs_review | applied | assessment | interview | rejected | offer
+  status      String    @default("found")
+  reviewNote  String?   @map("review_note") // why the agent could not finish on its own
+  appliedAt   DateTime? @map("applied_at")
+  appliedVia  String?   @map("applied_via") // Greenhouse, LinkedIn, Naukri, Email to HR...
+  appliedBy   String?   @map("applied_by") // agent | you
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  emails    EmailMessage[]
+  events    Event[]
+  documents Document[]
+
+  @@unique([userId, externalId])
+  @@map("jobs")
+}
+
+model EmailMessage {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gmailId   String   @map("gmail_id")
+  threadId  String?  @map("thread_id")
+  direction String // in | out
+  fromAddr  String   @map("from_addr")
+  toAddr    String   @map("to_addr")
+  subject   String
+  snippet   String   @default("")
+  sentAt    DateTime @map("sent_at")
+  kind      String   @default("other") // application_confirmation | interview | assessment | rejection | offer | class | needs_reply | other
+  platform  String? // LinkedIn, Naukri, Unstop, HackerEarth, Greenhouse...
+  summary   String   @default("")
+  companyId String?  @map("company_id")
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  jobId     String?  @map("job_id")
+  job       Job?     @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, gmailId])
+  @@index([userId, sentAt])
+  @@map("emails")
+}
+
+model Event {
+  id         String    @id @default(uuid())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId  String?   @map("company_id")
+  company    Company?  @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  jobId      String?   @map("job_id")
+  job        Job?      @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  kind       String // interview | assessment | quiz | class | deadline
+  title      String
+  startsAt   DateTime  @map("starts_at")
+  endsAt     DateTime? @map("ends_at")
+  link       String?
+  platform   String?
+  priority   String    @default("medium") // high | medium | low — which one to focus on
+  prepPlan   String    @default("") @map("prep_plan")
+  sourceId   String?   @map("source_id") // email id it came from
+  remindedAt DateTime? @map("reminded_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@unique([userId, sourceId])
+  @@index([userId, startsAt])
+  @@map("events")
+}
+
+model CoverLetter {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  audience  String   @default("hr") // hr | company
+  subject   String   @default("Application for {{role}} at {{company}}")
+  body      String // placeholders: {{company}} {{role}} {{hr_name}} {{my_name}}
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("cover_letters")
+}
+
+model Connection {
+  id         String    @id @default(uuid())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider   String // gmail | linkedin | naukri | indeed | glassdoor | unstop | hackerearth | gradpartner | wellfound | google_jobs
+  status     String    @default("connected")
+  account    String? // email address or profile URL
+  tokenEnc   String?   @map("token_enc") // encrypted OAuth tokens JSON (gmail only)
+  lastSyncAt DateTime? @map("last_sync_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@unique([userId, provider])
+  @@map("connections")
+}
+
+model Activity {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId String?  @map("company_id")
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  jobId     String?  @map("job_id")
+  type      String // found | matched | applied | needs_review | email_in | email_out | event | status | run
+  message   String
+  platform  String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@map("activities")
+}
+
+model Task {
+  id         String    @id @default(uuid())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       String // run_agent | search_company | cover_letter | tailor | apply | parse_resume
+  payload    Json      @default("{}")
+  status     String    @default("queued") // queued | running | done | failed
+  result     Json?
+  error      String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  finishedAt DateTime? @map("finished_at")
+
+  @@index([status, createdAt])
+  @@map("tasks")
+}
+
+model Document {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId     String?  @map("job_id")
+  job       Job?     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  kind      String // resume_pdf | resume_tex | cover_letter | resume_source (the file you uploaded)
+  filename  String
+  content   Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("documents")
+}

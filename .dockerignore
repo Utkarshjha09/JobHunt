@@ -1,0 +1,20 @@
+# Keep secrets and bulky folders out of every image build.
+.env
+.env.*
+!.env.example
+**/node_modules
+app
+server/dist
+output
+data
+resumes
+**/__pycache__
+.git
+.claude
+backups/
+local-data.sql
+.github
+.sf
+.vscode
+*.pem
+*.apk
